@@ -1,0 +1,7 @@
+build/
+dist/
+simba/
+.DS_Store
+.idea/
+*.iml
+*.zip

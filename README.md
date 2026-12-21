@@ -1,0 +1,46 @@
+# BigQuery Struct Null Alignment Fix (IntelliJ / DataGrip / GoLand)
+
+A lightweight, zero-dependency JDBC wrapper around Magnitude's **Simba Google BigQuery JDBC driver** (`com.simba.googlebigquery.jdbc42.Driver`) that fixes flattened `STRUCT` / `RECORD` sub-column misalignment in JetBrains IDEs ([DBE-17806](https://youtrack.jetbrains.com/issue/DBE-17806), [DBE-23219](https://youtrack.jetbrains.com/issue/DBE-23219), [DBE-24462](https://youtrack.jetbrains.com/issue/DBE-24462)).
+
+## Why the Bug Happens
+
+In JetBrains' `BigQueryGridColumnsManager`:
+* `BQStructNode.set()` returns `(rowCount=0, columnCount=0)` when a nested `STRUCT` field is `null` instead of a `{"f":[...]}` map.
+* `BQArrayNode.set()` returns `(rowCount=0, columnCount=0)` when a nested `ARRAY` field inside a `STRUCT` is `null` or empty `[]`.
+* The parent `BQStructNode` advances its column cursor by the child's returned `columnCount` (`0`), causing all subsequent sibling fields to shift left into the wrong sub-columns.
+
+## How This Wrapper Fixes It
+
+`com.bigqueryfix.googlebigquery.FixedBigQueryDriver` delegates all connections and queries to Simba while:
+1. Keeping Simba's `SResultSetMetaData` unwrapped so JetBrains' `BigQueryJdbcHelper` still extracts full `STRUCT<...>` / `ARRAY<STRUCT<...>>` metadata and builds all flattened sub-columns.
+2. Keeping `"googlebigquery"` in the driver class name and bridging Simba's `getConnection()` method so JetBrains' BigQuery dialect, auth providers (OAuth / ADC / Service Account), and logging continue working seamlessly.
+3. Normalizing Simba's `{"v": ...}` JSON strings on `STRUCT` and `ARRAY<STRUCT>` columns using the column's schema from `BQColumnMetadata.getNestedTypes()`:
+   * Expands `null` nested `STRUCT`s into schema-shaped `{"f":[{"v":null}, ...]}` skeletons.
+   * Pads empty or `null` nested `ARRAY`s *inside* a `STRUCT` with a single null-skeleton element so `BQArrayNode.set()` advances by the exact sub-column width.
+   * Pads missing/truncated trailing fields and handles Simba's malformed `{"v":]}` payload fallback.
+
+## Setup in IntelliJ IDEA / DataGrip / GoLand
+
+1. Open **Database** tool window → **Data Sources and Drivers** → **Drivers** tab → **Google BigQuery**.
+2. Under **Driver Files**:
+   * Keep your existing Simba driver files (e.g., `Google BigQuery 1.6.1` or `1.7.0`).
+   * Click **+** → **Custom JARs...** and add `bigquery-struct-null-fix.jar` (built via `./build.sh` or downloaded from the GitHub Releases page).
+3. Change **Class** from `com.simba.googlebigquery.jdbc42.Driver` to:
+   `com.bigqueryfix.googlebigquery.FixedBigQueryDriver`
+4. Click **Apply** and **OK**, then reconnect your BigQuery data source.
+
+## Rebuild & Test
+
+Building the JAR requires only a JDK 17+ (`JAVA_HOME` or `javac` on `PATH`) and Python 3:
+
+```bash
+./build.sh
+```
+
+To also run the integration tests against Simba's classes, unzip Google's official Simba BigQuery JDBC driver into `simba/` before running `./build.sh`:
+
+```bash
+mkdir -p simba && cd simba
+curl -fSLO https://storage.googleapis.com/simba-bq-release/jdbc/SimbaJDBCDriverforGoogleBigQuery42_1.7.0.1001.zip
+unzip -q SimbaJDBCDriverforGoogleBigQuery42_1.7.0.1001.zip
+```
