@@ -2,14 +2,45 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
-  JAVA_BIN="$JAVA_HOME/bin"
-elif command -v javac >/dev/null 2>&1 && javac -version >/dev/null 2>&1; then
-  JAVA_BIN="$(dirname "$(command -v javac)")"
-elif [ -x "/Users/roryq/Applications/GoLand.app/Contents/jbr/Contents/Home/bin/javac" ]; then
-  JAVA_BIN="/Users/roryq/Applications/GoLand.app/Contents/jbr/Contents/Home/bin"
-else
-  echo "Error: javac not found. Set JAVA_HOME to a JDK 17+ installation." >&2
+
+find_java_bin() {
+  if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+    printf '%s\n' "$JAVA_HOME/bin"
+    return 0
+  fi
+
+  if command -v javac >/dev/null 2>&1 && javac -version >/dev/null 2>&1; then
+    dirname "$(command -v javac)"
+    return 0
+  fi
+
+  if [ -x /usr/libexec/java_home ]; then
+    local mac_java_home
+    mac_java_home="$(/usr/libexec/java_home -v 17+ 2>/dev/null || /usr/libexec/java_home 2>/dev/null || true)"
+    if [ -n "$mac_java_home" ] && [ -x "$mac_java_home/bin/javac" ]; then
+      printf '%s\n' "$mac_java_home/bin"
+      return 0
+    fi
+  fi
+
+  local candidate
+  for candidate in \
+    "$HOME"/Applications/*.app/Contents/jbr/Contents/Home/bin \
+    "$HOME"/Applications/"JetBrains Toolbox"/*.app/Contents/jbr/Contents/Home/bin \
+    /Applications/*.app/Contents/jbr/Contents/Home/bin \
+    "$HOME"/Library/"Application Support"/JetBrains/Toolbox/apps/*/*/ch-*/*.app/Contents/jbr/Contents/Home/bin \
+    "$HOME"/.local/share/JetBrains/Toolbox/apps/*/*/jbr/bin; do
+    if [ -x "$candidate/javac" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+if ! JAVA_BIN="$(find_java_bin)"; then
+  echo "Error: javac not found. Install a JDK 17+ or set JAVA_HOME." >&2
   exit 1
 fi
 
