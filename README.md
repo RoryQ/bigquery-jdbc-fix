@@ -29,6 +29,56 @@ In JetBrains' `BigQueryGridColumnsManager`:
    `com.bigqueryfix.googlebigquery.FixedBigQueryDriver`
 4. Click **Apply** and **OK**, then reconnect your BigQuery data source.
 
+## Verification Query
+
+Run this self-contained BigQuery query (no tables or datasets needed, 0 bytes scanned) before and after switching the driver class. It covers a `NULL` nested `STRUCT` ([DBE-23219](https://youtrack.jetbrains.com/issue/DBE-23219)), an empty nested `ARRAY<STRUCT>` ([DBE-24462](https://youtrack.jetbrains.com/issue/DBE-24462)), and a `NULL` scalar field inside an `ARRAY<STRUCT>` ([DBE-17806](https://youtrack.jetbrains.com/issue/DBE-17806)):
+
+```sql
+WITH sample AS (
+  SELECT
+    'row_a_null_and_empty' AS case_name,
+    STRUCT(
+      CAST(NULL AS STRUCT<
+        managed_instance_group STRUCT<zone STRING>,
+        zone STRING
+      >) AS dest_instance,
+      ARRAY<STRUCT<tag_key STRING, tag_value STRING>>[] AS tags,
+      'reporter1' AS reporter
+    ) AS payload
+  UNION ALL
+  SELECT
+    'row_b_populated' AS case_name,
+    STRUCT(
+      STRUCT(
+        STRUCT('us-central1-a' AS zone) AS managed_instance_group,
+        'us-central1-b' AS zone
+      ) AS dest_instance,
+      [
+        STRUCT('env' AS tag_key, CAST(NULL AS STRING) AS tag_value),
+        STRUCT('team' AS tag_key, 'platform' AS tag_value)
+      ] AS tags,
+      'reporter2' AS reporter
+    ) AS payload
+)
+SELECT * FROM sample ORDER BY case_name;
+```
+
+**Without the fix (default Simba driver)** — `reporter1` shifts left by 4 columns into `payload.dest_instance.managed_instance_group.zone`:
+
+| case_name | payload.dest_instance.managed_instance_group.zone | payload.dest_instance.zone | payload.tags.tag_key | payload.tags.tag_value | payload.reporter |
+|---|---|---|---|---|---|
+| `row_a_null_and_empty` | **`reporter1`** *(wrong column!)* | | | | |
+| `row_b_populated` | `us-central1-a` | `us-central1-b` | `env` | `null` | `reporter2` |
+| | | | `team` | `platform` | |
+
+**With `FixedBigQueryDriver`** — `reporter1` stays aligned in `payload.reporter`:
+
+| case_name | payload.dest_instance.managed_instance_group.zone | payload.dest_instance.zone | payload.tags.tag_key | payload.tags.tag_value | payload.reporter |
+|---|---|---|---|---|---|
+| `row_a_null_and_empty` | `null` | `null` | `null` | `null` | **`reporter1`** |
+| `row_b_populated` | `us-central1-a` | `us-central1-b` | `env` | `null` | `reporter2` |
+| | | | `team` | `platform` | |
+
 ## Rebuild & Test
 
 Building the JAR requires only a JDK 17+ (`JAVA_HOME` or `javac` on `PATH`) and Python 3:
