@@ -31,53 +31,27 @@ In JetBrains' `BigQueryGridColumnsManager`:
 
 ## Verification Query
 
-Run this self-contained BigQuery query (no tables or datasets needed, 0 bytes scanned) before and after switching the driver class. It covers a `NULL` nested `STRUCT` ([DBE-23219](https://youtrack.jetbrains.com/issue/DBE-23219)), an empty nested `ARRAY<STRUCT>` ([DBE-24462](https://youtrack.jetbrains.com/issue/DBE-24462)), and a `NULL` scalar field inside an `ARRAY<STRUCT>` ([DBE-17806](https://youtrack.jetbrains.com/issue/DBE-17806)):
+Run this self-contained BigQuery query (no tables needed, 0 bytes scanned) before and after switching the driver class:
 
 ```sql
-WITH sample AS (
-  SELECT
-    'row_a_null_and_empty' AS case_name,
-    STRUCT(
-      CAST(NULL AS STRUCT<
-        managed_instance_group STRUCT<zone STRING>,
-        zone STRING
-      >) AS dest_instance,
-      ARRAY<STRUCT<tag_key STRING, tag_value STRING>>[] AS tags,
-      'reporter1' AS reporter
-    ) AS payload
-  UNION ALL
-  SELECT
-    'row_b_populated' AS case_name,
-    STRUCT(
-      STRUCT(
-        STRUCT('us-central1-a' AS zone) AS managed_instance_group,
-        'us-central1-b' AS zone
-      ) AS dest_instance,
-      [
-        STRUCT('env' AS tag_key, CAST(NULL AS STRING) AS tag_value),
-        STRUCT('team' AS tag_key, 'platform' AS tag_value)
-      ] AS tags,
-      'reporter2' AS reporter
-    ) AS payload
-)
-SELECT * FROM sample ORDER BY case_name;
+SELECT
+  STRUCT(
+    CAST(NULL AS STRUCT<a STRING, b STRING>) AS nested,
+    'should_be_in_c' AS c
+  ) AS s;
 ```
 
-**Without the fix (default Simba driver)** — `reporter1` shifts left by 4 columns into `payload.dest_instance.managed_instance_group.zone`:
+**Without the fix (default Simba driver)** — `should_be_in_c` shifts left into `s.nested.a`:
 
-| case_name | payload.dest_instance.managed_instance_group.zone | payload.dest_instance.zone | payload.tags.tag_key | payload.tags.tag_value | payload.reporter |
-|---|---|---|---|---|---|
-| `row_a_null_and_empty` | **`reporter1`** *(wrong column!)* | | | | |
-| `row_b_populated` | `us-central1-a` | `us-central1-b` | `env` | `null` | `reporter2` |
-| | | | `team` | `platform` | |
+| s.nested.a | s.nested.b | s.c |
+|---|---|---|
+| **`should_be_in_c`** *(wrong column!)* | | |
 
-**With `FixedBigQueryDriver`** — `reporter1` stays aligned in `payload.reporter`:
+**With `FixedBigQueryDriver`** — `should_be_in_c` lands in `s.c`:
 
-| case_name | payload.dest_instance.managed_instance_group.zone | payload.dest_instance.zone | payload.tags.tag_key | payload.tags.tag_value | payload.reporter |
-|---|---|---|---|---|---|
-| `row_a_null_and_empty` | `null` | `null` | `null` | `null` | **`reporter1`** |
-| `row_b_populated` | `us-central1-a` | `us-central1-b` | `env` | `null` | `reporter2` |
-| | | | `team` | `platform` | |
+| s.nested.a | s.nested.b | s.c |
+|---|---|---|
+| `null` | `null` | **`should_be_in_c`** |
 
 ## Rebuild & Test
 
